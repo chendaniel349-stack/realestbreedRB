@@ -1,0 +1,249 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <title>Volatility Signal System</title>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <style>
+    body {
+      font-family: Arial;
+      background: #0f172a;
+      color: white;
+      text-align: center;
+      margin: 0;
+      padding: 20px;
+    }
+ .row {
+      display: flex;
+      justify-content: center;
+      gap: 20px;
+      flex-wrap: wrap;
+      margin: 20px 0;
+    }
+ .card {
+      background: #1e293b;
+      padding: 15px;
+      border-radius: 10px;
+      width: 180px;
+    }
+ .big { font-size: 26px; font-weight: bold; }
+ .green { color: #22c55e; }
+ .red { color: #ef4444; }
+ .yellow { color: #facc15; }
+    select {
+      padding: 8px 12px;
+      border-radius: 8px;
+      border: none;
+      background: #334155;
+      color: white;
+      font-size: 15px;
+      margin-bottom: 15px;
+    }
+    #chartBox {
+      background: #1e293b;
+      border-radius: 10px;
+      padding: 15px;
+      max-width: 900px;
+      margin: 20px auto;
+    }
+    canvas { background: #0f172a; border-radius: 8px; }
+   .label { font-size: 12px; color: #94a3b8; }
+  </style>
+</head>
+<body>
+
+<h1>📊 Volatility Signal System</h1>
+
+<select id="symbolSelect" onchange="changeSymbol()">
+  <optgroup label="2s Ticks">
+    <option value="R_10">Volatility 10</option>
+    <option value="R_25">Volatility 25</option>
+    <option value="R_50">Volatility 50</option>
+    <option value="R_75">Volatility 75</option>
+    <option value="R_100" selected>Volatility 100</option>
+    <option value="R_1000">Volatility 1000</option>
+  </optgroup>
+  <optgroup label="1s Ticks ⚡">
+    <option value="R_10_1s">Volatility 10 1s</option>
+    <option value="R_25_1s">Volatility 25 1s</option>
+    <option value="R_50_1s">Volatility 50 1s</option>
+    <option value="R_75_1s">Volatility 75 1s</option>
+    <option value="R_100_1s">Volatility 100 1s</option>
+  </optgroup>
+</select>
+
+<h3 id="status">Connecting...</h3>
+<h3>Current Chart: <span id="chartName">R_100</span> <span id="speedLabel" class="label"></span></h3>
+
+<div class="row">
+  <div class="card">
+    <h3>Last Digit</h3>
+    <div id="lastDigit" class="big">-</div>
+  </div>
+  <div class="card">
+    <h3>Volatility</h3>
+    <div id="volatility" class="big">-</div>
+  </div>
+  <div class="card">
+    <h3>Momentum</h3>
+    <div id="momentum" class="big">-</div>
+  </div>
+  <div class="card">
+    <h3>Signal</h3>
+    <div id="signal" class="big">WAIT</div>
+  </div>
+</div>
+
+<div id="chartBox">
+  <canvas id="priceChart" height="100"></canvas>
+</div>
+
+<script>
+let ws;
+let prices = [];
+let digits = [];
+let currentSymbol = "R_100";
+let chart;
+let pingTimer = null;
+let maxPoints = 50;
+
+// Setup Chart.js
+const ctx = document.getElementById('priceChart').getContext('2d');
+chart = new Chart(ctx, {
+  type: 'line',
+  data: {
+    labels: [],
+    datasets: [{
+      label: 'Price',
+      data: [],
+      borderColor: '#22c55e',
+      backgroundColor: 'rgba(34, 197, 94, 0.1)',
+      borderWidth: 2,
+      tension: 0.3,
+      pointRadius: 0
+    }]
+  },
+  options: {
+    animation: false, // faster for 1s ticks
+    responsive: true,
+    maintainAspectRatio: false,
+    plugins: { legend: { labels: { color: 'white' } },
+    scales: {
+      x: { ticks: { color: '#94a3b8', display: false }, grid: { color: '#334155' } },
+      y: { ticks: { color: '#94a3b8' }, grid: { color: '#334155' } }
+    }
+  }
+});
+
+function connect() {
+  if (ws) ws.close();
+  if (pingTimer) clearInterval(pingTimer);
+
+  prices = []; digits = [];
+  chart.data.labels = [];
+  chart.data.datasets[0].data = [];
+  chart.update();
+
+  ws = new WebSocket("wss://ws.derivws.com/websockets/v3?app_id=1089");
+  currentSymbol = document.getElementById("symbolSelect").value;
+  document.getElementById("chartName").innerText = currentSymbol;
+
+  // Show speed label + adjust chart points
+  if(currentSymbol.includes("_1s")) {
+    document.getElementById("speedLabel").innerText = "1s ticks";
+    maxPoints = 100; // more points for faster ticks
+  } else {
+    document.getElementById("speedLabel").innerText = "2s ticks";
+    maxPoints = 50;
+  }
+
+  ws.onopen = () => {
+    document.getElementById("status").innerText = "Connected ✔";
+    ws.send(JSON.stringify({ ticks: currentSymbol, subscribe: 1 }));
+
+    pingTimer = setInterval(() => {
+      if(ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({ ping: 1 }));
+      }
+    }, 25000);
+  };
+
+  ws.onmessage = (msg) => {
+    const data = JSON.parse(msg.data);
+    if (!data.tick) return;
+
+    const price = parseFloat(data.tick.quote);
+    const priceFixed = price.toFixed(2);
+    const lastDigit = parseInt(priceFixed.split('.')[1].slice(-1));
+
+    prices.push(price);
+    digits.push(lastDigit);
+    if (prices.length > maxPoints) prices.shift();
+    if (digits.length > maxPoints) digits.shift();
+
+    // Update chart
+    chart.data.labels.push("");
+    chart.data.datasets[0].data.push(price);
+    if (chart.data.labels.length > maxPoints) {
+      chart.data.labels.shift();
+      chart.data.datasets[0].data.shift();
+    }
+    chart.update();
+
+    updateUI();
+  };
+
+  ws.onerror = (err) => {
+    console.log("WebSocket Error:", err);
+    document.getElementById("status").innerText = "Error - retrying in 3s...";
+  };
+
+  ws.onclose = (e) => {
+    console.log("WS Closed. Code:", e.code, "Reason:", e.reason);
+    if (pingTimer) clearInterval(pingTimer);
+    document.getElementById("status").innerText = "Dropped: " + e.code + ". Reconnecting...";
+    setTimeout(connect, 3000);
+  };
+}
+
+function changeSymbol() { connect(); }
+
+function calcVolatility(arr) {
+  if (arr.length < 2) return 0;
+  const mean = arr.reduce((a,b)=>a+b,0)/arr.length;
+  const variance = arr.reduce((a,b)=>a+Math.pow(b-mean,2),0)/arr.length;
+  return Math.sqrt(variance).toFixed(5);
+}
+
+function calcMomentum(arr) {
+  if (arr.length < 5) return 0;
+  return arr[arr.length - 1] - arr[arr.length - 5];
+}
+
+function generateSignal(vol, mom) {
+  vol = parseFloat(vol);
+  mom = parseFloat(mom);
+  if (vol > 0.8 && Math.abs(mom) > 0.5) return "HIGH ACTIVITY 🔥";
+  if (vol > 0.5) return "WATCH ⚠️";
+  return "STABLE 🟢";
+}
+
+function updateUI() {
+  const lastDigit = digits[digits.length - 1];
+  const vol = calcVolatility(prices);
+  const mom = calcMomentum(prices).toFixed(5);
+  const signal = generateSignal(vol, mom);
+
+  document.getElementById("lastDigit").innerText = lastDigit?? "-";
+  document.getElementById("volatility").innerText = vol;
+  document.getElementById("momentum").innerText = mom;
+
+  const signalEl = document.getElementById("signal");
+  signalEl.innerText = signal;
+  signalEl.className = "big";
+  signalEl.classList.add(signal.includes("HIGH")? "red" : signal.includes("WATCH")? "yellow" : "green");
+}
+
+connect();
+</script>
+</body>
+</html>
